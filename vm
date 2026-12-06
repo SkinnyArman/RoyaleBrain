@@ -1,0 +1,51 @@
+#!/bin/bash
+# The cloud VM for long CPU jobs (docs/vm.md): spot t2d-standard-8, europe-west4-a.
+#   ./vm start | stop        power on / off (stopped = no CPU cost, only the 50 GB disk)
+#   ./vm status              power state + how far the RL run is
+#   ./vm push                send code + r3 + the small data files (no datasets/il_replay needed)
+#   ./vm rl [args]           start ./rl as a service (resumes by itself after a spot preemption)
+#   ./vm rl-stop             stop it safely (like Ctrl+C) and don't restart at boot
+#   ./vm log [name]          follow runs/rl/<name>.log (default rl1)
+#   ./vm pull                fetch models/rl*.pt + histories, runs/rl/, runs/bench/ (not the pool)
+#   ./vm ssh [command]       a shell (or one command) on the VM
+cd "$(dirname "$0")" || exit 1
+VM=cr-sim-1
+ZONE=europe-west4-a
+on() { gcloud compute ssh "$VM" --zone "$ZONE" --command "$1" 2> >(grep -v "known_hosts" >&2); }
+case "$1" in
+  start) gcloud compute instances start "$VM" --zone "$ZONE" ;;
+  stop) gcloud compute instances stop "$VM" --zone "$ZONE" ;;
+  status)
+    s=$(gcloud compute instances describe "$VM" --zone "$ZONE" --format='value(status)')
+    echo "$VM: $s"
+    [ "$s" = RUNNING ] && on 'cd ~/cr-bot && systemctl is-active cr-rl; ./rl --status' ;;
+  push)
+    { git ls-files -co --exclude-standard | grep -v '^datasets/\(enemy_units\|tv\|badge_levels\)/';
+      echo models/r3.pt; echo datasets/rl_decks.json; echo datasets/bench_heldout_200.json; } |
+      COPYFILE_DISABLE=1 tar --no-xattrs -czf - -T - | on 'mkdir -p ~/cr-bot && tar xzf - -C ~/cr-bot && echo pushed' ;;
+  rl)
+    shift
+    on "cd ~/cr-bot && sudo tee /etc/systemd/system/cr-rl.service >/dev/null <<EOF
+[Unit]
+Description=cr-bot self-play RL (./rl)
+After=network.target
+[Service]
+User=\$USER
+WorkingDirectory=\$HOME/cr-bot
+ExecStart=\$HOME/cr-bot/rl $*
+KillSignal=SIGINT
+TimeoutStopSec=120
+Restart=on-failure
+StandardOutput=null
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload && sudo systemctl enable --now cr-rl && systemctl is-active cr-rl" ;;
+  rl-stop) on 'sudo systemctl disable --now cr-rl; tail -2 ~/cr-bot/runs/rl/*.log' ;;
+  log) on "tail -n 30 -f ~/cr-bot/runs/rl/${2:-rl1}.log" ;;
+  pull)
+    on 'cd ~/cr-bot && tar czf - $(ls -d models/rl*.pt models/*.rl.json runs/rl runs/bench 2>/dev/null | grep -v "\.state\.pt$")' |
+      tar xzf - && echo "pulled into models/, runs/rl/, runs/bench/" ;;
+  ssh) shift; if [ $# -gt 0 ]; then on "$*"; else gcloud compute ssh "$VM" --zone "$ZONE"; fi ;;
+  *) sed -n '2,10p' "$0"; exit 1 ;;
+esac

@@ -45,7 +45,7 @@ def make_policy(args, brain):
     if args.model:
         from .live_model import ModelPolicy
         return ModelPolicy(args.model, brain.opponent, gate=args.gate, search=args.search or args.search_timing,
-                           search_timing=args.search_timing)
+                           search_timing=args.search_timing, sample=args.sample)
     return RulePolicy(brain)
 
 
@@ -76,6 +76,8 @@ def main():
                     help="--model: rebuild the board in RoyaleSim and let search pick the play (bot/rebuild.py)")
     ap.add_argument("--search-timing", action="store_true",
                     help="--model: search also decides WHEN to play (WAIT is a candidate), implies --search")
+    ap.add_argument("--sample", action="store_true",
+                    help="--model: SAMPLE play/card/tile the way RL trains the model (tools/rl.py, #43); not with --search")
     ap.add_argument("--gate", type=float, default=0.0, help="--model: play when the gate logit is above this")
     args = ap.parse_args()
 

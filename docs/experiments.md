@@ -853,3 +853,60 @@ trusted again (it stayed unknown forever). All 8 recordings: 0 duplicate frames,
 Timing is a MODEL problem (the gate, play/wait 70%, #27): next work is on the model, not search.
 Recogniser cutoff after rounds 3-5 (474 crops, leave-one-out, all classes): max_dist 0.9 answered
 38% at 5.6% wrong (the offline test allows 5%); 0.88: 31% at 3.4% wrong; 0.86: 28% at 1.5%. Set 0.88.
+
+## #41  2026-11-16  Match 9 (written up 2026-12-06 from its logs; not analysed yet)
+
+Match 9 (run 20261116-021617, `./play --model models/r3.pt --search`, played after #40 and never
+recorded): lost 0-2 at 2:08; theirs 80% / 96% (less damage than match 8). Plays: 15 (Ram, GK + 2
+abilities, Tombstone, Witch, Minions, Hog, Poison, Log...). Enemy deck seen: Musketeer, Skeleton
+Dragons, Skeletons (Musketeer was never seen in matches 1-8: another opponent or a misread). No
+labelling round yet. 9 Training Camp matches so far, all lost.
+
+## #42  2026-12-06  R4 starts: self-play RL from r3, on the cloud VM
+
+Question: can reinforcement learning in RoyaleSim fix what imitation can't, mainly WHEN to play
+(#40), and beat r3 on the scoreboard (r3 52.5%, r3 + honest search 73.5%)?
+Setup: `tools/rl.py` (`./rl`; on the VM: `./vm rl`, docs/vm.md). PPO from models/r3.pt. The learner
+plays our deck vs real pro decks from the training replays (10,832 distinct decks; never the
+benchmark's held-out ones), all level 14. Opponents per batch: 40% r3 greedy, 20% r3 sampling, 40%
+earlier learner snapshots (every 10 iterations). The learner samples gate -> card -> one of its card's
+8 best legal tiles, every 0.5 s, on the phone's view (50% of enemy ids, 30% of seen cards hidden).
+Reward: the result only (+1 / 0 / -1), no hand-made score. Advantages: GAE lam 0.98, no discount;
+critic = the value head (2 P(win) - 1) trained on the real result. 64 matches / iteration, 2 epochs,
+minibatch 1024, lr 2e-5, clip 0.2, entropy 0.003, critic only for the first 5 iterations. Scoreboard
+(learner GREEDY vs r3, 200 held-out decks) every 20 iterations.
+Model code: RoyaleBrain.forward split into encode() + tile_logits() (the encoder runs once when the
+card is sampled first); outputs identical to before (max difference 0.0 on r3).
+Smoke test (Mac, 2 x 8 matches): the critic's bootstrapped target (GAE returns) carried the result
+only ~30 s back: changed to the real result at every decision (Monte Carlo).
+Speed (VM, 8 cores): 64 matches collected in 16 s, update 50 s (~24k decisions): ~9 h for 500
+iterations (~32k matches).
+Starting point: the SAMPLING r3 won 27% of 26 matches vs greedy r3 in iteration 1 (greedy r3 vs r3:
+52.5%): sampling every head every 0.5 s plays worse than the argmax. Open question: the scoreboard
+plays the learner greedy (gate > 0), RL trains the sampling policy; check both as it trains.
+Results: running (models/rl1.rl.json, runs/rl/rl1.log).
+
+## #43  2026-12-06  RL improves the SAMPLING policy; score it that way (scoreboard + phone)
+
+Question: rl1 (#42) wins more and more of its training matches vs r3, but the scoreboard (learner
+greedy) stayed flat: 54.5% / 44.5% / 46.0% at iterations 20 / 40 / 60 (r3 52.5%), with ~20 plays per
+match (r3 28). Is RL improving the policy it actually trains (sampling), and how much?
+Setup: new scoreboard player `stoch:<ckpt>` (tools/sim_bench.StochPlayer = tools/rl.Learner without
+hidden ids): samples play now? -> card -> one of the card's 8 best legal tiles every 0.5 s, seeded by
+the match index. Same 200 held-out decks vs r3 greedy, level 14. Run on the Mac (snapshots pulled).
+Results (vs r3):
+| player | won | crowns for-against | tower damage dealt / taken | plays |
+|---|---|---|---|---|
+| stoch r3 (start) | 23.0% (18-29%) | 0.65-1.46 | 47% / 63% | 31.9 |
+| stoch rl1 iter 40 | 48.5% (42-55%) | 1.02-0.95 | 56% / 51% | 29.0 |
+| stoch rl1 iter 50 | 53.0% (46-60%) | 1.05-0.86 | 55% / 45% | 29.3 |
+| greedy r3 (#28) | 52.5% | 0.91-0.75 | 50% / 44% | 28.3 |
+Training-match win rate vs r3 (10-iteration means): 21% -> 28% -> 39% -> 48% -> 52% (iters 1-50).
+Reading: RL works on what it trains: the sampling policy went 23% -> 53% in 50 iterations (~3,200
+matches, ~1 h on the VM) and now matches greedy r3 while dealing more tower damage. The greedy
+version did not improve (it waits more: ~20 plays). Not yet better than r3, still climbing.
+Decisions:
+- The VM run now scores both (`bench` greedy + `bench_stoch` sampling) every 20 iterations.
+- Phone: `./play --model <rl ckpt> --sample` plays the way RL trains it (bot/live_model.choose_sampled:
+  no spell-guard rules). Checked offline on match 9's frames: runs, no errors, 45-290 ms per decision.
+  Use it on the phone once the sampling scoreboard clearly beats r3 (> 60%).

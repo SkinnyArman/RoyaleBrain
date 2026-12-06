@@ -57,7 +57,7 @@ class ModelPolicy(Policy):
     name = "model"
     THINK_S, AFTER_PLAY_S = 0.5, 1.0
 
-    def __init__(self, path, opponent, gate=0.0, search=False, search_timing=False):
+    def __init__(self, path, opponent, gate=0.0, search=False, search_timing=False, sample=False):
         from tools.build_dataset import Mapper
         torch.set_num_threads(2)
         ck = torch.load(path, map_location="cpu", weights_only=False)
@@ -77,6 +77,12 @@ class ModelPolicy(Policy):
         self.last_think = self.last_play = -math.inf
         self.last_exact, self.last_info = None, {}
         self.search = self.rebuild = None
+        # sample: play the way RL trains the model (tools/rl.Learner): SAMPLE play now? -> card -> one of
+        # the card's 8 best legal tiles. No hand-written spell rules (#43)
+        self.sample = np.random.default_rng() if sample else None
+        if sample:
+            assert not search, "--sample and --search are separate modes"
+            self.name = "model+sample"
         if search:
             from .rebuild import Rebuild
             from .search import Policy as SimPolicy, Search
@@ -202,6 +208,8 @@ class ModelPolicy(Policy):
             self.submit(state, ctx)
             return WAIT, None, None
         x = [torch.from_numpy(a)[None] for a in self.observe(state, ctx)]
+        if self.sample is not None:
+            return self.choose_sampled(x, state, now)
         with torch.no_grad():
             out = self.model(*x)
         gate = out["gate"].item()
@@ -236,6 +244,41 @@ class ModelPolicy(Policy):
         cell = int(np.argmax(logits))
         if not np.isfinite(logits[cell]) or logits[cell] < wanted - math.log(4):
             return WAIT, None, None                       # what it wanted hits nothing; the rest it barely wanted
+        px, py = to_px(cell % W_TILES + 0.5, cell // W_TILES + 0.5)
+        self.last_exact = (int(px), int(py))
+        self.last_play = now
+        self.ours.played(self.cid(card))
+        self.last_info.update(card=card, tile=[cell % W_TILES, cell // W_TILES])
+        return Action("play", card, slot, int(px), int(py)), None, None
+
+    SAMPLE_TILES = 8                                      # = tools/rl.K_TILES
+
+    @torch.no_grad()
+    def choose_sampled(self, x, state, now):
+        """--sample: gate, card and tile drawn from the model's probabilities (the RL policy as trained)."""
+        rng, enc = self.sample, self.model.encode(*x)
+        p_gate = torch.sigmoid(enc["gate"]).item()
+        self.last_info = {"gate": round(float(enc["gate"].item()), 2), "p_play": round(p_gate, 2)}
+        if rng.random() >= p_gate:
+            return WAIT, None, None
+        p = torch.softmax(enc["card"][0], -1).numpy().astype(np.float64)
+        slot = int(rng.choice(len(p), p=p / p.sum()))
+        self.last_info["slot"] = slot
+        if slot == 4:                                     # the Golden Knight's ability button
+            if state.champion_ready and state.elixir >= 1:
+                self.last_play = now
+                return ABILITY, None, None
+            return WAIT, None, None
+        card = state.hand[slot]
+        if not card or CARDS.get(card.removeprefix("evo_"), CARDS.get(card, {})).get("cost", 99) > state.elixir:
+            return WAIT, None, None                       # it chose a card it can't afford yet: wait for it
+        logits = self.model.tile_logits(enc, torch.tensor([slot]))[0].numpy().copy()
+        logits[~self.legal(card, state.towers or {})] = -np.inf
+        top = [c for c in np.argsort(-logits)[:self.SAMPLE_TILES] if np.isfinite(logits[c])]
+        if not top:
+            return WAIT, None, None
+        q = np.exp(logits[top] - logits[top].max())
+        cell = int(top[rng.choice(len(top), p=q / q.sum())])
         px, py = to_px(cell % W_TILES + 0.5, cell // W_TILES + 0.5)
         self.last_exact = (int(px), int(py))
         self.last_play = now

@@ -16,6 +16,7 @@ half-working builds never spoil real players' matches.
 | [docs/game-knowledge.md](docs/game-knowledge.md) | Cards, evos, abilities, elixir rules, counters, placements, with confidence level |
 | [docs/experiments.md](docs/experiments.md) | Log of every test run: question, setup, result, what changed in the bot |
 | [docs/roadmap.md](docs/roadmap.md) | Phases, what's done, what's next |
+| [docs/vm.md](docs/vm.md) | The cloud VM for long CPU jobs (RL, scoreboards): `./vm` |
 
 ## Commands
 
@@ -28,6 +29,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # once
 ./play --model models/r3.pt --search        # + search: live board rebuilt in RoyaleSim (bot/rebuild.py) picks the play (#37)
 .venv/bin/python -m tools.search_replay runs/<id>   # offline: plain model vs search on a match's logged decisions
 ./play --tower-hp 4032                      # optional match info
+./play --model models/rl1.pt --sample      # an RL model plays the way it trains: SAMPLES play/card/tile, no spell rules (#43)
+./rl                                        # R4: self-play RL from r3 (tools/rl.py); --status; meant for the VM
+./vm push && ./vm rl && ./vm log            # run it on the cloud VM (docs/vm.md); ./vm pull brings models back
 ./watch 5                                   # watch the OWNER play 5 real matches (never taps), battle log, report
 .venv/bin/python -m tools.fetch_replays     # download IL_Replay pro replays -> datasets/il_replay (resumable)
 ./build                                     # replays -> RoyaleSim -> training samples; progress bar, Ctrl+C stops, rerun resumes

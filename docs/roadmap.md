@@ -57,9 +57,18 @@ Principles:
 | **R2** | **Phone bridge**: `./play --model models/r3.pt` plays live (bot/live_model.py, #34-#36); recognition 71% on the practice deck; spell safety rules as a stopgap | **in progress**: 5 practice matches lost; search on the phone built + tested offline (#37): next a match with `--search` |
 | **B** | **Phone benchmark**: fixed Training Camp opponent, 5 matches per version, wins / crowns / tower-damage difference | with R2 |
 | R5 | Deploy: model (+ search) behind our perception/execution; default only if it beats the rule baseline on B | after R2/B |
-| R4 | Self-play RL (PPO) in RoyaleSim vs a pool of real decks, starting from R3; scored in the sim and on B. Needs a rented GPU | later |
+| **R4** | **Self-play RL (PPO)** in RoyaleSim vs a pool of real decks, starting from R3; scored in the sim and on B. On the CPU VM (docs/vm.md) | **running** since 2026-12-06: `./rl` / `./vm rl`, run rl1 (#42) |
 | 5 | Native Android port | later |
 | - | 2v2 support | owner will specify the extra considerations |
+
+## Where we are (2026-12-06)
+
+- Heavy CPU jobs now run on a Google Cloud spot VM (`cr-sim-1`, 8 cores; docs/vm.md, `./vm`). No GPU
+  (quota 0, needs an upgraded account).
+- R4 started (#42): self-play RL from r3 on the VM, reward = the match result only. It attacks the
+  main weakness (WHEN to play) by learning, not by rules. Watch the scoreboard rows in
+  models/rl1.rl.json; next: if it beats r3 greedy, run it with search (sim) and on the phone.
+- Match 9 (#41) found in the logs, not analysed or labelled yet.
 
 ## Where we stopped (2026-11-16 evening): handoff for the next agent
 

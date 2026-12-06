@@ -6,6 +6,7 @@
     ./bench models/r3.pt --vs models/r3.pt     # opponents played by a model instead of replays
     ./bench search:models/r3.pt --vs models/r3.pt   # R6: the model + decision-time search (bot/search.py)
     ./bench search:models/r3.pt --vs sample:models/r3.pt   # opponent samples its moves (search can't foresee them)
+    ./bench stoch:models/rl1.pt --vs models/r3.pt    # the player SAMPLES play/card/tile as RL trains it (#43)
     ./bench models/r3.pt --matches 50 --video 3   # also render the first 3 matches to sims/
 
 Levels: by default EVERY card and tower on both sides is level 14 (EQUAL_LEVEL), so the benchmark
@@ -149,6 +150,26 @@ class ModelPlayer:
         return [c] if c else []
 
 
+class StochPlayer:
+    """A model SAMPLING its moves the way RL trains it (tools/rl.Learner): play now? -> which card ->
+    one of that card's 8 best legal tiles, every 0.5 s. Seeded by the match index: reproducible."""
+
+    def __init__(self, path, seed):
+        import torch
+        from tools.rl import Learner, load
+        torch.set_num_threads(1)
+        model = load(path)[0]
+        self.learner = Learner(model, Sim().cost, np.random.default_rng(seed), hidden=False)
+        self.name = "stoch_" + Path(path).stem
+
+    def act(self, sim, st, side, match):
+        assert side == 0, "the sampling player plays blue"
+        if st["tick"] % THINK != 0:
+            return []
+        cmds, _ = self.learner.act([(sim.b, st, match)])
+        return [cmds[0]] if cmds[0] else []
+
+
 class ReplayPlayer:
     """Replays one side of a real match: each play at its tick (held up to 3 s for the card/elixir),
     at its spot rotated into `side`'s half. When the real match's moves run out (our match went
@@ -275,6 +296,8 @@ def make_player(spec, seed, sim, gate=GATE, search=None):
         return RulePlayer(sim)
     if spec.startswith("sample:"):
         return ModelPlayer(spec.removeprefix("sample:"), gate, sample_seed=seed)
+    if spec.startswith("stoch:"):
+        return StochPlayer(spec.removeprefix("stoch:"), seed)
     if spec.startswith("search:"):
         return ModelPlayer(spec.removeprefix("search:"), gate, search=search or {}, seed=seed)
     return ModelPlayer(spec, gate)
@@ -359,6 +382,17 @@ def play_match(job):
 
 # ---------------------------------------------------------------- the benchmark set
 def held_out(n):
+    """held_out_scan(n), cached in datasets/bench_heldout_<n>.json (~10 MB instead of the 787 MB of
+    replays: what a VM needs to run the scoreboard, docs/vm.md)."""
+    cache = ROOT / "datasets" / f"bench_heldout_{n}.json"
+    if cache.exists():
+        return [tuple(g) for g in json.loads(cache.read_text())]
+    out = held_out_scan(n)
+    cache.write_text(json.dumps(out))
+    return out
+
+
+def held_out_scan(n):
     """The first n held-out matches (replay id % 50 == 0, never trained on) whose cards all load and
     that lasted 3 minutes or more (so a replayed opponent has moves for the whole regular time; a
     real 3-crown at 1:40 would leave it idle after that), alternating which side's deck we face.
@@ -433,7 +467,7 @@ def main():
     games = held_out(a.matches)
     searching = a.player.startswith("search:")
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    label = (("search_" if searching else "") + Path(a.player).stem
+    label = (("search_" if searching else "stoch_" if a.player.startswith("stoch:") else "") + Path(a.player).stem
              + (f"_{a.score}_{a.timing}_{a.horizon:g}s" + ("_honest" if a.honest else "") if searching else "") + ("_real" if a.real_levels else ""))
     jobs, sopts = [], dict(horizon_s=a.horizon, score=a.score, timing=a.timing, honest=a.honest)
     for i, (pj, side) in enumerate(games):

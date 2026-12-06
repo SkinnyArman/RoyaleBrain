@@ -11,3 +11,5 @@ sims/
 datasets/il_replay/
 datasets/samples/
 datasets/samples_v1/
+datasets/rl_decks.json
+datasets/bench_heldout_*.json

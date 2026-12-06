@@ -70,6 +70,21 @@ class RoyaleBrain(nn.Module):
         """ids use self.PAD for empty / self.UNK for unknown. Returns a dict of logits.
         chosen_slot: the hand slot to condition the tile head on (teacher forcing in training);
         default = the card head's best guess."""
+        enc = self.encode(unit_ids, units, scalars, hand, seen)
+        if chosen_slot is None:
+            chosen_slot = enc["card"].argmax(-1)
+        return {"gate": enc["gate"], "card": enc["card"], "tile": self.tile_logits(enc, chosen_slot),
+                "value": enc["value"]}
+
+    def tile_logits(self, enc, chosen_slot):
+        """Tile scores for the given hand slot, from an encode() result (the encoder runs once even
+        when the slot is decided after it: RL samples the card, then the tile, tools/rl.py)."""
+        g, hand_tok = enc["g"], enc["hand_tok"]
+        chosen = hand_tok[torch.arange(g.shape[0], device=g.device), chosen_slot.clamp(min=0, max=3)]
+        return self.tile(torch.cat([g, chosen], -1))
+
+    def encode(self, unit_ids, units, scalars, hand, seen):
+        """The transformer + the heads that do not depend on a chosen card."""
         B, dev = units.shape[0], units.device
         k = self.kind.weight
         g = (self.scalar_in(scalars) + k[0]).unsqueeze(1)
@@ -87,8 +102,5 @@ class RoyaleBrain(nn.Module):
         ready = (scalars[:, ABILITY_READY[0]] > 0.5) | (scalars[:, ABILITY_READY[1]] > 0.5)
         ability = self.ability(g).masked_fill(~ready.unsqueeze(-1), -1e9)     # only when a button is ready
         card_logits = torch.cat([card_logits, ability], -1)
-        if chosen_slot is None:
-            chosen_slot = card_logits.argmax(-1)
-        chosen = hand_tok[torch.arange(B, device=dev), chosen_slot.clamp(min=0, max=3)]
-        return {"gate": self.gate(g).squeeze(-1), "card": card_logits,
-                "tile": self.tile(torch.cat([g, chosen], -1)), "value": self.value(g).squeeze(-1)}
+        return {"g": g, "hand_tok": hand_tok, "gate": self.gate(g).squeeze(-1), "card": card_logits,
+                "value": self.value(g).squeeze(-1)}
